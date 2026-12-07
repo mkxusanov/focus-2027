@@ -1,0 +1,31 @@
+const fs=require('fs'),path=require('path'),http=require('http'),{spawn}=require('child_process'),os=require('os'),assert=require('assert/strict');
+const root=path.resolve(__dirname,'..'), temp=fs.mkdtempSync(path.join(os.tmpdir(),'focus-v3-qa-'));
+const mock="export async function createTestClient(){let owner=null;const rows=new Map();return {auth:{getUser:async()=>({data:{user:owner?{id:owner}:null}}),signInWithPassword:async({email})=>{owner=email;return{}},signOut:async()=>{owner=null;return{}}},from:()=>({select:()=>({eq:(_,id)=>({maybeSingle:async()=>({data:owner===id?structuredClone(rows.get(id)??null):null})})})}),rpc:async(_,p)=>{if(p.p_owner!==owner)return{error:true};const revision=rows.get(owner)?.revision??0;if(p.p_expected!==revision)return{data:{status:'conflict',revision}};rows.set(owner,{owner_id:owner,revision:revision+1,state:structuredClone(p.p_state)});return{data:{status:'saved',revision:revision+1}}}}}";
+const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://localhost');const file=path.join(root,url.pathname==='/'?'index.html':url.pathname.slice(1));if(!file.startsWith(root+path.sep)||!fs.existsSync(file)){res.writeHead(404);return res.end()}res.setHeader('Content-Type',file.endsWith('.mjs')?'text/javascript':'text/html');res.end(fs.readFileSync(file))});
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));let chrome,ws;
+(async()=>{try{
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+chrome=spawn('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+temp,'http://127.0.0.1:'+server.address().port],{stdio:'ignore'});
+let port;for(let i=0;i<60;i++){try{port=Number(fs.readFileSync(path.join(temp,'DevToolsActivePort'),'utf8').split('\n')[0]);if(port)break}catch{}await sleep(150)}assert(port,'Chrome port');
+const tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);await new Promise((ok,no)=>{ws.onopen=ok;ws.onerror=no});
+let seq=0,pending=new Map(),errors=[];ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result)}}else if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text)};
+const call=(method,params={})=>new Promise((resolve,reject)=>{let id=++seq;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}))});
+const run=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value};
+async function wait(expr){for(let i=0;i<50;i++){if(await run(expr))return;await sleep(100)}throw Error('Timeout: '+expr)}
+const check=(v,n)=>{assert(v,n);console.log(n+' PASS')};
+await call('Runtime.enable');await wait("document.readyState==='complete'&&!!window.FOCUSPreviewBridge");
+const original=await run("JSON.stringify(window.FOCUSPreviewBridge.snapshot())");
+await run("document.getElementById('notion-btn').click()");
+check(await run("document.getElementById('notion-preview').open"),'Notion preview opens');
+await run("document.getElementById('notion-sample').click()");
+check(await run("document.getElementById('notion-result').textContent.includes('Synthetic study task')"),'Task preview renders');
+await run("(()=>{const k=document.getElementById('notion-kind');k.value='ielts';k.dispatchEvent(new Event('change'));document.getElementById('notion-sample').click()})()");
+check(await run("document.getElementById('notion-result').textContent.includes('Band 7')"),'IELTS preview renders');
+await run("(()=>{const k=document.getElementById('notion-kind');k.value='sat';k.dispatchEvent(new Event('change'));document.getElementById('notion-sample').click()})()");
+check(await run("document.getElementById('notion-result').textContent.includes('1450')"),'SAT preview renders');
+await run("document.getElementById('notion-close').click()");
+await wait("!document.getElementById('notion-result').textContent");
+check(await run("JSON.stringify(window.FOCUSPreviewBridge.snapshot())")===original,'Workspace unchanged');
+check(errors.length===0,'No uncaught runtime errors');
+}catch(e){console.error(e.stack);process.exitCode=1}finally{if(ws)ws.close();if(chrome)chrome.kill();server.close();await sleep(200);try{fs.rmSync(temp,{recursive:true,force:true})}catch{}}})();
