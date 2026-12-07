@@ -21,5 +21,36 @@ export function createReadOnlyNotion({token,sources,fetcher=fetch}){
    if(invalid.length)throw Error('Missing or changed fields: '+invalid.join(', '));
    return {kind,verified:true,fieldCount:Object.keys(fields[kind]).length};
  }
- return Object.freeze({verify:request});
+
+ async function retrieve(kind){
+   await request(kind);
+   const pages=[],seen=new Set();let cursor;
+   do{
+     const payload={page_size:100,...(cursor?{start_cursor:cursor}:{})};
+     if(kind==='tasks')payload.filter={or:['IELTS','SAT','School','Applications'].map(name=>({property:'Area',select:{equals:name}}))};
+     let r;try{r=await fetcher('https://api.notion.com/v1/data_sources/'+ids[kind]+'/query',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Notion-Version':'2026-03-11',Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)})}catch{throw Error('Notion query failed')}
+     if(!r.ok)throw Error('Notion query returned HTTP '+r.status);
+     const body=await r.json().catch(()=>null);
+     if(body?.object!=='list'||!Array.isArray(body.results)||typeof body.has_more!=='boolean'||body.results.length>100)throw Error('Unexpected query response');
+     for(const page of body.results){
+       if(page?.object!=='page'||!idPattern.test(page.id??'')||page.archived||page.in_trash)continue;
+       if(kind==='tasks'&&!['IELTS','SAT','School','Applications'].includes(page.properties?.Area?.select?.name))continue;
+       const properties={};
+       for(const key of Object.keys(fields[kind])){
+         if(key==='Mock')continue;
+         const p=page.properties?.[key];if(!p||p.type!==fields[kind][key])continue;
+         const type=p.type,v=p[type];
+         properties[key]={type,[type]:type==='title'?(Array.isArray(v)?v.map(x=>({plain_text:typeof x?.plain_text==='string'?x.plain_text:''})):null):type==='date'?(v?{start:v.start,end:v.end}:null):type==='status'||type==='select'?(v?{name:v.name}:null):v};
+       }
+       pages.push({object:'page',id:page.id,properties});
+       if(pages.length>1000)throw Error('Too many pages for this preview');
+     }
+     if(!body.has_more)break;
+     cursor=body.next_cursor;
+     if(typeof cursor!=='string'||!cursor||cursor.length>512||seen.has(cursor)||seen.size>=10)throw Error('Incomplete or repeated pagination');
+     seen.add(cursor);
+   }while(true);
+   return pages;
+ }
+ return Object.freeze({verify:request,retrieve});
 }
