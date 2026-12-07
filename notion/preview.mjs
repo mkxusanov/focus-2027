@@ -1,5 +1,5 @@
 // Read-only, local preview. Does not write to FOCUS, Notion or Supabase.
-export function mountNotionPreview({snapshot,preview,canImport,importRecords,doc=document}){
+export function mountNotionPreview({snapshot,preview,canImport,importRecords,resolveRecord,doc=document}){
   const $=id=>doc.getElementById(id);
   const dialog=$('notion-preview'),kind=$('notion-kind'),result=$('notion-result'),source=$('notion-source'),file=$('notion-file');
   if(!dialog||!kind||!result||!source||!file)throw Error('Missing Notion preview UI');
@@ -17,11 +17,12 @@ export function mountNotionPreview({snapshot,preview,canImport,importRecords,doc
   const live=$('notion-live'),secret=$('notion-secret'),fetchButton=$('notion-fetch');
   const local=location.origin==='http://127.0.0.1:8766';
   if(local)live.hidden=false;
-  let controller=null;
-  function clear(){controller?.abort();controller=null;secret.value='';fetchButton.disabled=false;generation++;result.replaceChildren();source.textContent='No preview generated.';file.value=''}
+  let controller=null;const deferred=new Map();
+  function clear(){deferred.clear();controller?.abort();controller=null;secret.value='';fetchButton.disabled=false;generation++;result.replaceChildren();source.textContent='No preview generated.';file.value=''}
   function line(parent,text,tag='p',cls=''){const n=doc.createElement(tag);n.textContent=text;if(cls)n.className=cls;parent.append(n);return n}
   function describe(k,r){if(k==='tasks')return r.name+' · '+r.area+' · '+r.due+' · '+r.minutes+' min · '+(r.done?'Done':'Open');if(k==='ielts')return r.date+' · Band '+r.overall+' (L '+r.listening+', R '+r.reading+', W '+r.writing+', S '+r.speaking+')';return r.date+' · '+r.total+' (R&W '+r.rw+', Math '+r.math+')'}
   function show(pages,label,k=kind.value,liveResult=false){
+    const labelForPreview=label;
     const existing=snapshot()[k];
     const report=preview(k,pages,existing);
     result.replaceChildren();
@@ -53,7 +54,28 @@ export function mountNotionPreview({snapshot,preview,canImport,importRecords,doc
         controls.append(all,none,list,apply);result.append(controls);update();
       }
     }
-    for(const [title,items] of [['Proposed new records',liveResult&&canImport()?[]:report.new.map(r=>describe(k,r))],['Conflicts — review only',report.conflicts.map(r=>'FOCUS: '+describe(k,r.local)+' | Notion: '+describe(k,r.notion))],['Skipped records',report.skipped.map(r=>r.reason)]]){
+    if(liveResult&&canImport()&&report.conflicts.length){
+      const expected=JSON.stringify(existing);
+      line(result,'Changed records — review individually','h3');
+      line(result,'Keep FOCUS or Skip leaves both copies unchanged. Use Notion replaces only the matching local record after confirmation. Nothing is written to Notion or Supabase.','p','muted');
+      for(const c of report.conflicts){
+        const card=doc.createElement('div');card.className='card notion-conflict';
+        line(card,'FOCUS: '+describe(k,c.local));line(card,'Notion: '+describe(k,c.notion));
+        const status=line(card,deferred.get(c.id)||'Choose an action','p','muted');
+        for(const [label,action] of [['Keep FOCUS','keep'],['Use Notion','use'],['Skip for now','skip']]){
+          const btn=doc.createElement('button');btn.type='button';btn.textContent=label;btn.className='notion-resolve-'+action;
+          btn.onclick=()=>{
+            if(action!=='use'){const message=action==='keep'?'Local copy kept for this preview.':'Skipped for this preview.';deferred.set(c.id,message);status.textContent=message;return}
+            if(!window.confirm('Replace this local FOCUS record with the Notion version? Notion and cloud storage will not change.'))return;
+            try{resolveRecord({kind:k,pages,id:c.id,expected});deferred.delete(c.id);show(pages,labelForPreview,k,true);source.textContent='Updated one local record from Notion. No cloud upload.'}
+            catch(e){source.textContent=e.message}
+          };
+          card.append(btn);
+        }
+        result.append(card)
+      }
+    }
+    for(const [title,items] of [['Proposed new records',liveResult&&canImport()?[]:report.new.map(r=>describe(k,r))],['Conflicts — review only',liveResult&&canImport()?[]:report.conflicts.map(r=>'FOCUS: '+describe(k,r.local)+' | Notion: '+describe(k,r.notion))],['Skipped records',report.skipped.map(r=>r.reason)]]){
       if(!items.length)continue;
       line(result,title,'h3');const list=doc.createElement('ul');for(const t of items.slice(0,30))line(list,t,'li');result.append(list);if(items.length>30)line(result,'Showing first 30 of '+items.length)
     }
