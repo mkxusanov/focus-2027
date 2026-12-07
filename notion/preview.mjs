@@ -14,7 +14,11 @@ export function mountNotionPreview({snapshot,preview,doc=document}){
     return [p];
   }
   let generation=0;
-  function clear(){generation++;result.replaceChildren();source.textContent='No preview generated.';file.value=''}
+  const live=$('notion-live'),secret=$('notion-secret'),fetchButton=$('notion-fetch');
+  const local=location.origin==='http://127.0.0.1:8766';
+  if(local)live.hidden=false;
+  let controller=null;
+  function clear(){controller?.abort();controller=null;secret.value='';fetchButton.disabled=false;generation++;result.replaceChildren();source.textContent='No preview generated.';file.value=''}
   function line(parent,text,tag='p',cls=''){const n=doc.createElement(tag);n.textContent=text;if(cls)n.className=cls;parent.append(n);return n}
   function describe(k,r){if(k==='tasks')return r.name+' · '+r.area+' · '+r.due+' · '+r.minutes+' min · '+(r.done?'Done':'Open');if(k==='ielts')return r.date+' · Band '+r.overall+' (L '+r.listening+', R '+r.reading+', W '+r.writing+', S '+r.speaking+')';return r.date+' · '+r.total+' (R&W '+r.rw+', Math '+r.math+')'}
   function show(pages,label,k=kind.value){
@@ -38,6 +42,21 @@ export function mountNotionPreview({snapshot,preview,doc=document}){
   dialog.addEventListener('close',clear);
   kind.addEventListener('change',clear);
   $('notion-sample').addEventListener('click',()=>{clear();show(sample(kind.value),'Synthetic demonstration')});
+  fetchButton.addEventListener('click',async()=>{
+    if(!local||!secret.value.trim())return;
+    const token=secret.value.trim(),k=kind.value;
+    clear();const stamp=generation;
+    controller=new AbortController();fetchButton.disabled=true;
+    source.textContent='Reading selected Notion database…';
+    try{
+      const res=await fetch('/notion/read-preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:k,token}),cache:'no-store',credentials:'omit',signal:controller.signal});
+      const data=await res.json();
+      if(stamp!==generation||!dialog.open)return;
+      if(!res.ok||!Array.isArray(data.pages))throw Error(data.error||'Unable to retrieve preview');
+      show(data.pages,'Live Notion · local preview',k);
+    }catch(e){if(stamp===generation&&dialog.open)source.textContent='Could not retrieve preview: '+(e.name==='SyntaxError'?'Local server needs updating.':e.message)}
+    finally{if(stamp===generation){controller=null;fetchButton.disabled=false}}
+  });
   file.addEventListener('change',async()=>{
     const f=file.files?.[0],k=kind.value;const token=++generation;
     result.replaceChildren();
