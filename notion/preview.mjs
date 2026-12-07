@@ -1,5 +1,5 @@
 // Read-only, local preview. Does not write to FOCUS, Notion or Supabase.
-export function mountNotionPreview({snapshot,preview,canImport,importRecords,resolveRecord,doc=document}){
+export function mountNotionPreview({snapshot,preview,canImport,importRecords,resolveRecord,planOutgoing,doc=document}){
   const $=id=>doc.getElementById(id);
   const dialog=$('notion-preview'),kind=$('notion-kind'),result=$('notion-result'),source=$('notion-source'),file=$('notion-file');
   if(!dialog||!kind||!result||!source||!file)throw Error('Missing Notion preview UI');
@@ -72,6 +72,21 @@ export function mountNotionPreview({snapshot,preview,canImport,importRecords,res
           };
           card.append(btn);
         }
+        const previewButton=doc.createElement('button');previewButton.type='button';previewButton.textContent='Preview FOCUS → Notion';previewButton.className='notion-preview-outgoing';
+        const outgoing=doc.createElement('div');outgoing.className='notion-outgoing-plan';
+        previewButton.onclick=()=>{
+          outgoing.replaceChildren();
+          try{
+            const page=pages.find(p=>'notion-'+p.id.toLowerCase()===c.id);
+            if(!page||JSON.stringify(snapshot()[k])!==expected)throw Error('Workspace changed. Fetch a fresh preview.');
+            const plan=planOutgoing(k,c.local,page);
+            line(outgoing,'Outgoing preview only — no changes sent','h4');
+            if(!plan.changes.length)line(outgoing,'No supported fields to update.');
+            for(const change of plan.changes)line(outgoing,change.field+': '+String(change.from)+' → '+String(change.to));
+            line(outgoing,'Notion write access remains disabled.','small','muted');
+          }catch(e){line(outgoing,e.message)}
+        };
+        card.append(previewButton,outgoing);
         result.append(card)
       }
     }
