@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import {planNotionUpdate} from './outgoing.mjs';
+import {mapPage} from './mapping.mjs';
+const id='11111111-1111-4111-8111-111111111111',p=(type,v)=>({type,[type]:v}),date=p('date',{start:'2027-01-15',end:null});
+const task={object:'page',id,properties:{Task:p('title',[{plain_text:'Test'}]),Area:p('select',{name:'SAT'}),Due:date,Minutes:p('number',30),Status:p('status',{name:'In progress'}),Priority:p('select',{name:'High'})}};
+const row=mapPage('tasks',task);
+let n=0;function test(name,fn){fn();n++;console.log(name+' PASS')}
+test('Unchanged open task preserves In progress',()=>assert.deepEqual(planNotionUpdate('tasks',row,task).properties,{}));
+test('Only modified fields included',()=>assert.deepEqual(planNotionUpdate('tasks',{...row,minutes:90},task).properties,{Minutes:{number:90}}));
+test('Completion status update',()=>assert.deepEqual(planNotionUpdate('tasks',{...row,done:true},task).properties,{Status:{status:{name:'Done'}}}));
+test('Protected title rejected',()=>assert.throws(()=>planNotionUpdate('tasks',{...row,name:'Changed'},task),/rich text/));
+test('Foreign record rejected',()=>assert.throws(()=>planNotionUpdate('tasks',{...row,id:'other'},task),/linked/));
+test('Finance excluded',()=>assert.throws(()=>planNotionUpdate('tasks',{...row,area:'Finance'},task),/excluded/));
+test('Invalid date rejected',()=>assert.throws(()=>planNotionUpdate('tasks',{...row,due:'2027-02-30'},task),/date/));
+test('Invalid duration rejected',()=>assert.throws(()=>planNotionUpdate('tasks',{...row,minutes:0},task),/Minutes/));
+const ielts={object:'page',id,properties:{Date:date,Listening:p('number',7),Reading:p('number',7),Writing:p('number',7),Speaking:p('number',7)}};
+test('IELTS formulas and notes excluded',()=>assert.deepEqual(planNotionUpdate('ielts',{...mapPage('ielts',ielts),writing:7.5,overall:8},ielts).properties,{Writing:{number:7.5}}));
+const sat={object:'page',id,properties:{Date:date,'Reading & Writing':p('number',700),Math:p('number',740)}};
+test('SAT total not written',()=>assert.deepEqual(planNotionUpdate('sat',{...mapPage('sat',sat),math:750,total:1450},sat).properties,{Math:{number:750}}));
+test('Invalid SAT step rejected',()=>assert.throws(()=>planNotionUpdate('sat',{...mapPage('sat',sat),math:755},sat),/Math/));
+test('Archived page rejected',()=>assert.throws(()=>planNotionUpdate('tasks',row,{...task,archived:true})));
+console.log(n+' checks passed');
