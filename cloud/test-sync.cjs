@@ -55,6 +55,15 @@ await wait("document.getElementById('cloud-status').textContent.includes('Cloud 
 check(await run("document.getElementById('cloud-auto').disabled"),'Conflict recheck requires explicit reconciliation');
 await run("document.getElementById('cloud-pull').click()");await wait("!state.tasks.some(t=>t.id==='conflict')");
 check(await run("state.tasks.some(t=>t.id==='race2')&&state.tasks.length===4"),'Latest cloud revision loads both edits');
+await run("document.getElementById('cloud-auto').click();document.getElementById('cloud-close').click();window.dispatchEvent(new Event('focus'))");
+await sleep(400);
+check(await run("document.getElementById('cloud-auto').checked"),'Unchanged revision leaves automatic backup enabled');
+await run("window.mockCloud.bump();window.dispatchEvent(new Event('focus'))");
+await wait("document.getElementById('cloud-status').textContent.includes('A newer cloud revision is available')");
+check(await run("!document.getElementById('cloud-auto').checked&&state.tasks.length===4&&document.getElementById('cloud-btn').textContent.includes('Review')"),'Remote change detected without replacing local workspace');
+await run("document.getElementById('cloud-btn').click();document.getElementById('cloud-pull').click()");
+await wait("document.getElementById('cloud-status').textContent.includes('Cloud snapshot loaded')");
+check(await run("!document.getElementById('cloud-auto').disabled&&!document.getElementById('cloud-auto').checked"),'Explicit load reconciles newer cloud revision');
 await run("document.getElementById('cloud-clear').click()");await wait("document.getElementById('cloud-status').textContent.includes('snapshot cleared')");
 check(await run("state.tasks.length===4&&!document.getElementById('cloud-auto').checked"),'Cloud deletion retains local account copy and pauses backup');
 await run("document.getElementById('cloud-logout').click()");await wait("!accountMode");
