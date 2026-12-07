@@ -1,0 +1,10 @@
+{
+  "name": "focus-cloud-preview",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.0",
+    "esbuild": "0.28.2"
+  }
+}
