@@ -1,0 +1,48 @@
+const fs=require('fs'),path=require('path'),http=require('http'),{spawn}=require('child_process'),os=require('os'),assert=require('assert/strict');
+const root=path.resolve(__dirname,'..'), temp=fs.mkdtempSync(path.join(os.tmpdir(),'focus-v3-qa-'));
+const mock="export async function createTestClient(){let owner=null;const rows=new Map();return {auth:{getUser:async()=>({data:{user:owner?{id:owner}:null}}),signInWithPassword:async({email})=>{owner=email;return{}},signOut:async()=>{owner=null;return{}}},from:()=>({select:()=>({eq:(_,id)=>({maybeSingle:async()=>({data:owner===id?structuredClone(rows.get(id)??null):null})})})}),rpc:async(_,p)=>{if(p.p_owner!==owner)return{error:true};const revision=rows.get(owner)?.revision??0;if(p.p_expected!==revision)return{data:{status:'conflict',revision}};rows.set(owner,{owner_id:owner,revision:revision+1,state:structuredClone(p.p_state)});return{data:{status:'saved',revision:revision+1}}}}}";
+const prop=(type,v)=>({type,[type]:v});
+const rows=[1,2].map(i=>({object:'page',id:'11111111-1111-4111-8111-11111111111'+i,properties:{Task:prop('title',[{plain_text:'Synthetic task '+i}]),Area:prop('select',{name:'SAT'}),Due:prop('date',{start:'2027-01-15',end:null}),Minutes:prop('number',30+i),Status:prop('status',{name:'To do'})}}));
+const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://localhost');if(url.pathname==='/notion/read-preview'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({pages:rows}))}const file=path.join(root,url.pathname==='/'?'index.html':url.pathname.slice(1));if(!file.startsWith(root+path.sep)||!fs.existsSync(file)){res.writeHead(404);return res.end()}res.setHeader('Content-Type',file.endsWith('.mjs')?'text/javascript':'text/html');let data=fs.readFileSync(file);if(file.endsWith('index.html'))data=data.toString().replaceAll('http://127.0.0.1:8766','http://127.0.0.1:'+server.address().port);res.end(data)});
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));let chrome,ws;
+(async()=>{try{
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+chrome=spawn('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+temp,'http://127.0.0.1:'+server.address().port],{stdio:'ignore'});
+let port;for(let i=0;i<60;i++){try{port=Number(fs.readFileSync(path.join(temp,'DevToolsActivePort'),'utf8').split('\n')[0]);if(port)break}catch{}await sleep(150)}assert(port,'Chrome port');
+const tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);await new Promise((ok,no)=>{ws.onopen=ok;ws.onerror=no});
+let seq=0,pending=new Map(),errors=[];ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result)}}else if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text)};
+const call=(method,params={})=>new Promise((resolve,reject)=>{let id=++seq;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}))});
+const run=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value};
+async function wait(expr){for(let i=0;i<50;i++){if(await run(expr))return;await sleep(100)}throw Error('Timeout: '+expr)}
+const check=(v,n)=>{assert(v,n);console.log(n+' PASS')};
+await call('Runtime.enable');await wait("document.readyState==='complete'&&!!window.FOCUSPreviewBridge");
+const original=await run("JSON.stringify(window.FOCUSPreviewBridge.snapshot())");
+await run("window.confirm=()=>true;document.getElementById('notion-btn').click();document.getElementById('notion-sample').click()");
+check(await run("!document.getElementById('notion-import')"),'Sample data cannot be imported');
+async function fetchRows(){await run("document.getElementById('notion-secret').value='synthetic';document.getElementById('notion-fetch').click()");await wait("document.getElementById('notion-source').textContent.includes('Live Notion')")}
+await fetchRows();
+check(await run("document.querySelectorAll('.notion-choice').length===2"),'Live preview gives two choices');
+check(await run("document.getElementById('notion-import').disabled"),'Nothing selected initially');
+await run("document.getElementById('notion-select-all').click()");
+check(await run("document.getElementById('notion-import').textContent==='Import 2 selected'"),'Select all works');
+await run("document.getElementById('notion-select-none').click();document.querySelector('.notion-choice').click();document.getElementById('notion-import').click()");
+check(await run("window.FOCUSPreviewBridge.snapshot().tasks.length===1"),'Only selected record added');
+check(await run("document.getElementById('notion-source').textContent.includes('Imported 1 locally')"),'Success message');
+check(await run("document.querySelectorAll('.notion-choice').length===1"),'Already imported record not selectable');
+await run("document.getElementById('notion-select-all').click();document.getElementById('notion-import').click()");
+check(await run("window.FOCUSPreviewBridge.snapshot().tasks.length===2"),'Remaining record added');
+await fetchRows();
+check(await run("!document.getElementById('notion-import')"),'Repeat import cannot duplicate same ID');
+const snap=JSON.parse(await run("JSON.stringify(window.FOCUSPreviewBridge.snapshot())"));
+check(snap.transactions.length===0&&snap.ielts.length===0&&snap.sat.length===0,'Other data unchanged');
+await run("document.getElementById('notion-close').click();window.FOCUSPreviewBridge.enterAccount()");
+await run("document.getElementById('notion-btn').click()");
+await fetchRows();
+check(await run("!document.getElementById('notion-import')&&document.getElementById('notion-result').textContent.includes('local guest workspace')"),'Cloud workspace cannot import');
+await run("document.getElementById('notion-close').click();window.FOCUSPreviewBridge.leaveAccount()");
+check(await run("window.FOCUSPreviewBridge.snapshot().tasks.length===2"),'Guest records preserved');
+await call('Page.reload');await wait("document.readyState==='complete'&&!!window.FOCUSPreviewBridge");
+check(await run("window.FOCUSPreviewBridge.snapshot().tasks.length===2"),'Imported records survive refresh');
+check(errors.length===0,'No uncaught runtime errors');
+}catch(e){console.error(e.stack);process.exitCode=1}finally{if(ws)ws.close();if(chrome)chrome.kill();server.close();await sleep(200);try{fs.rmSync(temp,{recursive:true,force:true})}catch{}}})();
