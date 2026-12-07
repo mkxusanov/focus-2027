@@ -1,5 +1,5 @@
 // Read-only, local preview. Does not write to FOCUS, Notion or Supabase.
-export function mountNotionPreview({snapshot,preview,doc=document}){
+export function mountNotionPreview({snapshot,preview,canImport,importRecords,doc=document}){
   const $=id=>doc.getElementById(id);
   const dialog=$('notion-preview'),kind=$('notion-kind'),result=$('notion-result'),source=$('notion-source'),file=$('notion-file');
   if(!dialog||!kind||!result||!source||!file)throw Error('Missing Notion preview UI');
@@ -21,7 +21,7 @@ export function mountNotionPreview({snapshot,preview,doc=document}){
   function clear(){controller?.abort();controller=null;secret.value='';fetchButton.disabled=false;generation++;result.replaceChildren();source.textContent='No preview generated.';file.value=''}
   function line(parent,text,tag='p',cls=''){const n=doc.createElement(tag);n.textContent=text;if(cls)n.className=cls;parent.append(n);return n}
   function describe(k,r){if(k==='tasks')return r.name+' · '+r.area+' · '+r.due+' · '+r.minutes+' min · '+(r.done?'Done':'Open');if(k==='ielts')return r.date+' · Band '+r.overall+' (L '+r.listening+', R '+r.reading+', W '+r.writing+', S '+r.speaking+')';return r.date+' · '+r.total+' (R&W '+r.rw+', Math '+r.math+')'}
-  function show(pages,label,k=kind.value){
+  function show(pages,label,k=kind.value,liveResult=false){
     const existing=snapshot()[k];
     const report=preview(k,pages,existing);
     result.replaceChildren();
@@ -31,7 +31,29 @@ export function mountNotionPreview({snapshot,preview,doc=document}){
       const box=doc.createElement('div');box.className='card';line(box,title,'small','muted');line(box,String(report[key].length),'h2');summary.append(box)
     }
     result.append(summary);
-    for(const [title,items] of [['Proposed new records',report.new.map(r=>describe(k,r))],['Conflicts — review only',report.conflicts.map(r=>'FOCUS: '+describe(k,r.local)+' | Notion: '+describe(k,r.notion))],['Skipped records',report.skipped.map(r=>r.reason)]]){
+    if(liveResult&&report.new.length){
+      if(!canImport())line(result,'Import is available only in your local guest workspace. Sign out of cloud first, then fetch again.');
+      else{
+        const expected=JSON.stringify(existing),selected=new Set(),controls=doc.createElement('div');
+        line(controls,'Choose records to save locally','h3');
+        line(controls,'Selected records stay in this browser. No changes are sent to Notion or Supabase. Matching existing records are skipped.','p','muted');
+        const all=doc.createElement('button'),none=doc.createElement('button'),apply=doc.createElement('button');
+        all.type=none.type=apply.type='button';all.textContent='Select all';none.textContent='Clear selection';apply.className='primary';apply.id='notion-import';all.id='notion-select-all';none.id='notion-select-none';
+        const list=doc.createElement('div'),checks=[];
+        function update(){apply.disabled=!selected.size;apply.textContent='Import '+selected.size+' selected'}
+        for(const r of report.new){const label=doc.createElement('label');label.style.display='flex';label.style.gap='10px';label.style.alignItems='center';label.style.padding='7px 0';const cb=doc.createElement('input');cb.type='checkbox';cb.style.width='auto';cb.className='notion-choice';cb.addEventListener('change',()=>{if(cb.checked)selected.add(r.id);else selected.delete(r.id);update()});checks.push([cb,r.id]);label.append(cb,doc.createTextNode(describe(k,r)));list.append(label)}
+        all.onclick=()=>{for(const [cb,id] of checks){cb.checked=true;selected.add(id)}update()};
+        none.onclick=()=>{for(const [cb] of checks)cb.checked=false;selected.clear();update()};
+        apply.onclick=()=>{
+          if(!selected.size||!window.confirm('Import '+selected.size+' selected records into this browser only? Existing records will not be overwritten.'))return;
+          try{const done=importRecords({kind:k,pages,selected:[...selected],expected});
+            show(pages,label,k,true);source.textContent='Imported '+done.added+' locally; '+done.duplicates+' matching records skipped. No cloud upload.';
+          }catch(e){source.textContent=e.message}
+        };
+        controls.append(all,none,list,apply);result.append(controls);update();
+      }
+    }
+    for(const [title,items] of [['Proposed new records',liveResult&&canImport()?[]:report.new.map(r=>describe(k,r))],['Conflicts — review only',report.conflicts.map(r=>'FOCUS: '+describe(k,r.local)+' | Notion: '+describe(k,r.notion))],['Skipped records',report.skipped.map(r=>r.reason)]]){
       if(!items.length)continue;
       line(result,title,'h3');const list=doc.createElement('ul');for(const t of items.slice(0,30))line(list,t,'li');result.append(list);if(items.length>30)line(result,'Showing first 30 of '+items.length)
     }
@@ -53,7 +75,7 @@ export function mountNotionPreview({snapshot,preview,doc=document}){
       const data=await res.json();
       if(stamp!==generation||!dialog.open)return;
       if(!res.ok||!Array.isArray(data.pages))throw Error(data.error||'Unable to retrieve preview');
-      show(data.pages,'Live Notion · local preview',k);
+      show(data.pages,'Live Notion · local preview',k,true);
     }catch(e){if(stamp===generation&&dialog.open)source.textContent='Could not retrieve preview: '+(e.name==='SyntaxError'?'Local server needs updating.':e.message)}
     finally{if(stamp===generation){controller=null;fetchButton.disabled=false}}
   });
