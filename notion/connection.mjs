@@ -12,7 +12,7 @@ export function createReadOnlyNotion({token,sources,fetcher=fetch}){
  async function request(kind){
    if(!Object.hasOwn(fields,kind))throw Error('Unsupported source');
    let r;
-   try{r=await fetcher('https://api.notion.com/v1/data_sources/'+ids[kind],{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token,'Notion-Version':'2026-12-01',Accept:'application/json'},signal:AbortSignal.timeout(15000)})}
+   try{r=await fetcher('https://api.notion.com/v1/data_sources/'+ids[kind],{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token,'Notion-Version':'2026-03-11',Accept:'application/json'},signal:AbortSignal.timeout(15000)})}
    catch{throw Error('Notion connection failed')}
    if(!r.ok)throw Error('Notion returned HTTP '+r.status+(r.status===401?' — check authorization':r.status===403||r.status===404?' — check database sharing':''));
    let body;try{body=await r.json()}catch{throw Error('Invalid Notion response')}
